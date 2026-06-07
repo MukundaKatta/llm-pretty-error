@@ -392,3 +392,107 @@ def test_provider_enum_attr():
     err = parse_error(Provider.GEMINI, 500, {})
     assert isinstance(err.provider, Provider)
     assert err.provider.value == "gemini"
+
+
+# ---------- additional mapped-behavior coverage ----------
+
+
+def test_anthropic_timeout_error():
+    body = {"type": "error", "error": {"type": "timeout_error", "message": "slow"}}
+    err = parse_error(Provider.ANTHROPIC, 408, body)
+    assert err.kind is ErrorKind.TIMEOUT
+    assert err.retryable is True
+
+
+def test_anthropic_permission_error_is_auth():
+    body = {"type": "error", "error": {"type": "permission_error", "message": "nope"}}
+    err = parse_error(Provider.ANTHROPIC, 403, body)
+    assert err.kind is ErrorKind.AUTH
+    assert err.retryable is False
+
+
+def test_openai_content_filter():
+    body = {
+        "error": {
+            "message": "flagged",
+            "type": "invalid_request_error",
+            "code": "content_filter",
+        }
+    }
+    err = parse_error(Provider.OPENAI, 400, body)
+    assert err.kind is ErrorKind.CONTENT_FILTER
+    assert err.retryable is False
+
+
+def test_openai_insufficient_quota_is_rate_limit():
+    body = {
+        "error": {
+            "message": "You exceeded your current quota",
+            "type": "insufficient_quota",
+            "code": "insufficient_quota",
+        }
+    }
+    err = parse_error(Provider.OPENAI, 429, body)
+    assert err.kind is ErrorKind.RATE_LIMIT
+    assert err.retryable is True
+
+
+def test_openai_code_takes_precedence_over_type():
+    # `code` resolves to RATE_LIMIT even though `type` would map to BAD_REQUEST.
+    body = {
+        "error": {
+            "message": "x",
+            "type": "invalid_request_error",
+            "code": "rate_limit_exceeded",
+        }
+    }
+    err = parse_error(Provider.OPENAI, 400, body)
+    assert err.kind is ErrorKind.RATE_LIMIT
+    assert err.code == "rate_limit_exceeded"
+
+
+def test_gemini_unavailable_is_server_error():
+    body = {"error": {"code": 503, "message": "x", "status": "UNAVAILABLE"}}
+    err = parse_error(Provider.GEMINI, 503, body)
+    assert err.kind is ErrorKind.SERVER_ERROR
+    assert err.retryable is True
+
+
+def test_gemini_deadline_exceeded_is_timeout():
+    body = {"error": {"code": 504, "message": "x", "status": "DEADLINE_EXCEEDED"}}
+    err = parse_error(Provider.GEMINI, 504, body)
+    assert err.kind is ErrorKind.TIMEOUT
+    assert err.retryable is True
+
+
+def test_bedrock_reads_capitalized_message_field():
+    body = {"__type": "ValidationException", "Message": "bad input"}
+    err = parse_error(Provider.BEDROCK, 400, body)
+    assert err.message == "bad input"
+    assert err.kind is ErrorKind.BAD_REQUEST
+
+
+def test_bedrock_falls_back_to_code_field_when_type_empty():
+    body = {"__type": "", "code": "ThrottlingException", "message": "x"}
+    err = parse_error(Provider.BEDROCK, 429, body)
+    assert err.code == "ThrottlingException"
+    assert err.kind is ErrorKind.RATE_LIMIT
+
+
+# ---------- provider passed as a plain string ----------
+
+
+def test_parse_error_accepts_string_provider():
+    body = {"type": "error", "error": {"type": "rate_limit_error", "message": "x"}}
+    err = parse_error("anthropic", 429, body)
+    assert err.provider is Provider.ANTHROPIC
+    assert err.kind is ErrorKind.RATE_LIMIT
+
+
+def test_is_retryable_accepts_string_provider():
+    assert is_retryable("openai", 503, None) is True
+
+
+def test_parse_error_rejects_unknown_string_provider():
+    with pytest.raises(ValueError):
+        parse_error("not_a_provider", 429, {})

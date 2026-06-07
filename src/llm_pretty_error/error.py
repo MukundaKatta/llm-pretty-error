@@ -289,22 +289,31 @@ class ProviderError(Exception):
 
 
 def parse_error(
-    provider: Provider,
+    provider: Provider | str,
     status_code: int,
     body: dict[str, Any] | None,
 ) -> ProviderError:
     """Normalize a provider error body + HTTP status into a ProviderError.
 
     Args:
-        provider: which vendor returned the error.
+        provider: which vendor returned the error. Accepts a `Provider` or its
+            string value (e.g. `"openai"`).
         status_code: HTTP status code from the response.
         body: parsed JSON body. May be `None` or an unrecognized shape; the
             parser falls back to the status code in that case.
 
     Returns:
-        A `ProviderError`. Never raises (does not throw on bad input - the
-        caller decides whether to `raise_()` it).
+        A `ProviderError`. Never raises on a malformed `body` - the caller
+        decides whether to `raise_()` it.
+
+    Raises:
+        ValueError: if `provider` is a string that is not a known provider.
     """
+    if not isinstance(provider, Provider):
+        try:
+            provider = Provider(provider)
+        except ValueError as exc:
+            raise ValueError(f"unknown provider: {provider!r}") from exc
     safe_body: dict[str, Any] = body if isinstance(body, dict) else {}
     parser = _PARSERS.get(provider)
     if parser is None:
@@ -327,9 +336,12 @@ def parse_error(
 
 
 def is_retryable(
-    provider: Provider,
+    provider: Provider | str,
     status_code: int,
     body: dict[str, Any] | None,
 ) -> bool:
-    """Convenience: parse, return only the retryable flag."""
+    """Convenience: parse, return only the retryable flag.
+
+    Accepts a `Provider` or its string value, mirroring `parse_error`.
+    """
     return parse_error(provider, status_code, body).retryable
